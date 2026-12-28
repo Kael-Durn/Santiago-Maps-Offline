@@ -6,13 +6,10 @@
   const DB_VERSION = 1;
   const LOCAL_PLACES_KEY = "santiago-maps-local-places-v2";
   const TRIPS_KEY = "santiago-maps-trips-v2";
-  const WORKER_URL_KEY = "santiago-maps-cloudflare-worker-url";
-  const DEFAULT_WORKER_URL = "https://santiago-maps-api.erikmustelier1.workers.dev";
   const DEFAULT_CENTER = { lon: -75.80, lat: 20.05 };
 
   const ui = {
-    mapStatus: $("map-status"), datasetStatus: $("dataset-status"), workerUrl: $("worker-url"),
-    saveWorkerUrl: $("save-worker-url"), downloadMap: $("download-map"),
+    mapStatus: $("map-status"), datasetStatus: $("dataset-status"), downloadMap: $("download-map"),
     progressArea: $("progress-area"), progressText: $("progress-text"),
     progressPercent: $("progress-percent"), progressBar: $("progress-bar"),
     canvas: $("map-canvas"), mapEmpty: $("map-empty"), mapHelp: $("map-help"),
@@ -357,25 +354,139 @@
     populatePlaceSearch();
   }
 
-  function normalizeWorkerUrl(value) {
-    const url = new URL(value.trim());
-    if (url.protocol !== "https:" && url.hostname !== "localhost") {
-      throw new Error("La dirección del Worker debe usar HTTPS.");
+  function getMapConfig() {
+    const config = window.SANTIAGO_MAP_CONFIG || {};
+    const manifestUrl = typeof config.manifestUrl === "string" ? config.manifestUrl.trim() : "";
+    if (!manifestUrl) throw new Error("El catálogo de mapas todavía no está configurado. Contacta con quien preparó la APK.");
+    let parsed;
+    try { parsed = new URL(manifestUrl); }
+    catch { throw new Error("La dirección del catálogo de GitHub no es válida."); }
+    if (parsed.protocol !== "https:") throw new Error("El catálogo debe utilizar una dirección HTTPS.");
+    return { manifestUrl: parsed.toString() };
+  }
+
+  function validateManifest(manifest, manifestUrl) {
+    if (!manifest || manifest.schemaVersion !== 1 || !manifest.dataset || typeof manifest.dataset.url !== "string") {
+      throw new Error("El catálogo de GitHub tiene un formato no compatible.");
     }
-    return url.toString().replace(/\/+$/, "");
+    if (manifest.dataset.format !== "santiago-osm-json-v1" || manifest.dataset.compression !== "gzip") {
+      throw new Error("El formato cartográfico publicado no es compatible con esta versión de la aplicación.");
+    }
+    if (!/^[a-f0-9]{64}$/i.test(manifest.dataset.sha256 || "")) {
+      throw new Error("El catálogo no contiene una huella SHA-256 válida.");
+    }
+    const datasetUrl = new URL(manifest.dataset.url, manifestUrl);
+    if (datasetUrl.protocol !== "https:") throw new Error("El archivo cartográfico debe descargarse mediante HTTPS.");
+    return { ...manifest, dataset: { ...manifest.dataset, url: datasetUrl.toString() } };
   }
 
-  function getWorkerUrl() {
-    return localStorage.getItem(WORKER_URL_KEY) || DEFAULT_WORKER_URL;
+  async function sha256Hex(bytes) {
+    if (!window.crypto || !window.crypto.subtle) {
+      throw new Error("Este navegador Android no ofrece verificación SHA-256 segura. Actualiza Android System WebView.");
+    }
+    const digest = await window.crypto.subtle.digest("SHA-256", bytes);
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
   }
 
-  function saveWorkerUrl() {
+  async function gunzip(bytes) {
+    if (typeof DecompressionStream !== "function") {
+      throw new Error("Este WebView no admite descompresión GZIP. Es necesario actualizar Android System WebView.");
+    }
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return await new Response(stream).arrayBuffer();
+  }
+
+  async function downloadDataset() {
+    ui.downloadMap.disabled = true;
+    ui.calculateRoute.disabled = true;
+    setProgress(3, "Consultando el catálogo de GitHub…");
     try {
-      const url = normalizeWorkerUrl(ui.workerUrl.value);
-      localStorage.setItem(WORKER_URL_KEY, url);
-      ui.workerUrl.value = url;
-      showToast("Conexión de Cloudflare guardada.");
-    } catch (error) { showToast(error.message || "Dirección de Worker no válida."); }
+      const config = getMapConfig();
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 240000);
+      let manifestResponse;
+      try {
+        manifestResponse = await fetch(config.manifestUrl, {
+          method: "GET", cache: "no-store", signal: controller.signal,
+          headers: { "Accept": "application/json" }
+        });
+        if (!manifestResponse.ok) throw new Error(`No se pudo leer el catálogo de GitHub (HTTP ${manifestResponse.status}).`);
+        const manifest = validateManifest(await manifestResponse.json(), config.manifestUrl);
+        setProgress(10, `Descargando mapa ${manifest.dataset.version || manifest.version || "publicado"} desde GitHub…`);
+        const response = await fetch(manifest.dataset.url, {
+          method: "GET", cache: "no-store", signal: controller.signal
+        });
+        if (!response.ok) throw new Error(`GitHub no pudo entregar el archivo cartográfico (HTTP ${response.status}).`);
+        const compressed = await response.arrayBuffer();
+        if (!compressed.byteLength) throw new Error("GitHub entregó un archivo vacío.");
+        setProgress(55, "Verificando integridad SHA-256…");
+        const actualHash = await sha256Hex(compressed);
+        if (actualHash.toLowerCase() !== manifest.dataset.sha256.toLowerCase()) {
+          throw new Error("La huella SHA-256 no coincide. El archivo puede estar incompleto o alterado; se conserva el mapa anterior.");
+        }
+        setProgress(65, "Descomprimiendo datos cartográficos…");
+        const unpacked = await gunzip(compressed);
+        const raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(unpacked));
+        if (!raw || !Array.isArray(raw.elements) || raw.elements.length === 0) {
+          throw new Error("El paquete no contiene elementos cartográficos válidos.");
+        }
+        setProgress(76, "Validando calles y puntos de interés…");
+        const newRoads = raw.elements.filter(e => e && e.type === "way" && e.tags && e.tags.highway
+          && Array.isArray(e.nodes) && Array.isArray(e.geometry) && e.geometry.length >= 2);
+        const newPlaces = raw.elements.filter(e => e && e.type === "node" && e.tags
+          && Object.keys(e.tags).some(k => ["amenity","shop","tourism","healthcare","office","leisure","public_transport","historic"].includes(k))
+          && Number.isFinite(e.lon) && Number.isFinite(e.lat));
+        if (!newRoads.length) throw new Error("El paquete no contiene carreteras completas. No se reemplazó el mapa anterior.");
+        const newDataset = {
+          version: 3,
+          datasetVersion: String(manifest.dataset.version || manifest.version || "sin-versión"),
+          downloadedAt: new Date().toISOString(),
+          osmTimestamp: manifest.osmTimestamp || raw.osm3s && raw.osm3s.timestamp_osm_base || null,
+          roads: newRoads,
+          places: newPlaces
+        };
+        setProgress(82, "Preparando y comprobando la red de rutas…");
+        const previousDataset = dataset;
+        const previousRoads = roads;
+        const previousPlaces = osmPlaces;
+        try {
+          await prepareRouting(newRoads);
+        } catch (buildError) {
+          if (previousDataset && previousRoads.length) await prepareRouting(previousRoads).catch(() => {});
+          throw buildError;
+        }
+        setProgress(93, "Guardando el mapa en este teléfono…");
+        try {
+          await writeDataset(newDataset);
+        } catch (storageError) {
+          if (previousDataset && previousRoads.length) {
+            await prepareRouting(previousRoads).catch(() => {});
+            dataset = previousDataset; roads = previousRoads; osmPlaces = previousPlaces;
+          }
+          throw storageError;
+        }
+        dataset = newDataset;
+        roads = newRoads;
+        osmPlaces = newPlaces;
+        setProgress(100, "Mapa descargado y guardado sin conexión.");
+        await new Promise(resolve => setTimeout(resolve, 250));
+        ui.progressArea.hidden = true;
+        renderReadyState();
+        showToast(`Mapa ${newDataset.datasetVersion} guardado: ${roads.length.toLocaleString("es-ES")} vías y ${osmPlaces.length.toLocaleString("es-ES")} lugares.`);
+      } finally {
+        clearTimeout(timeout);
+      }
+    } catch (error) {
+      ui.progressArea.hidden = true;
+      const message = error.name === "AbortError"
+        ? "La descarga tardó demasiado. El mapa anterior se conserva."
+        : (error.message || "No se pudo descargar el mapa. El mapa anterior se conserva.");
+      showToast(message, 6500);
+      if (!dataset) setDatasetStatus("No se pudo descargar el mapa de GitHub. Comprueba la conexión o contacta con quien publicó la APK.");
+    } finally {
+      ui.downloadMap.disabled = false;
+      enableRouteControls();
+    }
   }
 
   function setProgress(percent, text) {
@@ -383,94 +494,6 @@
     ui.progressBar.value = percent;
     ui.progressPercent.textContent = `${Math.round(percent)}%`;
     ui.progressText.textContent = text;
-  }
-
-  async function downloadDataset() {
-    const workerUrl = getWorkerUrl();
-    if (!workerUrl) {
-      showToast("Primero pega y guarda la dirección de tu Cloudflare Worker.");
-      ui.workerUrl.focus();
-      return;
-    }
-    ui.downloadMap.disabled = true;
-    ui.calculateRoute.disabled = true;
-    setProgress(5, "Conectando con Cloudflare…");
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 210000);
-      let response;
-      try { response = await fetch(`${workerUrl}/api/data`, { method: "GET", signal: controller.signal, cache: "no-store" }); }
-      finally { clearTimeout(timeout); }
-
-      if (!response.ok) {
-        const detail = await response.text().catch(() => "");
-        throw new Error(`El servidor respondió ${response.status}. ${detail.slice(0, 160)}`);
-      }
-      setProgress(30, "Descargando calles y puntos de interés…");
-      const raw = await response.json();
-      if (!raw || !Array.isArray(raw.elements) || raw.elements.length === 0) {
-        throw new Error("OpenStreetMap no devolvió datos para la provincia. No se reemplazó el mapa anterior.");
-      }
-      setProgress(62, "Validando datos de OpenStreetMap…");
-      const newRoads = raw.elements.filter(e => e && e.type === "way" && e.tags && e.tags.highway
-        && Array.isArray(e.nodes) && Array.isArray(e.geometry) && e.geometry.length >= 2);
-      const newPlaces = raw.elements.filter(e => e && e.type === "node" && e.tags
-        && Object.keys(e.tags).some(k => ["amenity","shop","tourism","healthcare","office","leisure","public_transport","historic"].includes(k))
-        && Number.isFinite(e.lon) && Number.isFinite(e.lat));
-      if (!newRoads.length) throw new Error("La descarga no contiene carreteras completas. No se reemplazó el mapa anterior.");
-
-      const newDataset = {
-        version: 2,
-        downloadedAt: new Date().toISOString(),
-        osmTimestamp: raw.osm3s && raw.osm3s.timestamp_osm_base || null,
-        roads: newRoads,
-        places: newPlaces
-      };
-      setProgress(78, "Preparando y comprobando la red de rutas…");
-      const previousDataset = dataset;
-      const previousRoads = roads;
-      const previousPlaces = osmPlaces;
-      try {
-        await prepareRouting(newRoads);
-      } catch (buildError) {
-        if (previousDataset && previousRoads.length) {
-          await prepareRouting(previousRoads).catch(() => {});
-        }
-        throw buildError;
-      }
-
-      setProgress(90, "Guardando el nuevo mapa sin conexión…");
-      try {
-        await writeDataset(newDataset);
-      } catch (storageError) {
-        if (previousDataset && previousRoads.length) {
-          await prepareRouting(previousRoads).catch(() => {});
-          dataset = previousDataset;
-          roads = previousRoads;
-          osmPlaces = previousPlaces;
-        }
-        throw storageError;
-      }
-
-      dataset = newDataset;
-      roads = newRoads;
-      osmPlaces = newPlaces;
-      setProgress(100, "Mapa guardado en este teléfono.");
-      await new Promise(resolve => setTimeout(resolve, 250));
-      ui.progressArea.hidden = true;
-      renderReadyState();
-      showToast(`Mapa actualizado: ${roads.length.toLocaleString("es-ES")} vías y ${osmPlaces.length.toLocaleString("es-ES")} lugares.`);
-    } catch (error) {
-      ui.progressArea.hidden = true;
-      const message = error.name === "AbortError"
-        ? "La descarga tardó demasiado. El mapa anterior se conserva."
-        : (error.message || "No se pudo descargar el mapa. El mapa anterior se conserva.");
-      showToast(message, 6000);
-      if (!dataset) setDatasetStatus("No se pudo descargar el mapa. Comprueba el Worker y vuelve a intentarlo.");
-    } finally {
-      ui.downloadMap.disabled = false;
-      enableRouteControls();
-    }
   }
 
   function prepareRouting(roadData) {
@@ -886,14 +909,12 @@
   }
 
   async function initialize() {
-    ui.workerUrl.value = getWorkerUrl();
     ui.canvas.hidden = true;
     ui.mapEmpty.hidden = false;
     updateGpsUI();
     renderTrips();
     renderLocalPlaces();
 
-    ui.saveWorkerUrl.addEventListener("click", saveWorkerUrl);
     ui.downloadMap.addEventListener("click", downloadDataset);
     ui.centerMap.addEventListener("click", () => { mapCenter = { ...DEFAULT_CENTER }; zoom = 0; drawMap(); });
     ui.zoomIn.addEventListener("click", () => { zoom = Math.min(8, zoom + 1); drawMap(); });
@@ -944,7 +965,7 @@
         await prepareRouting(roads);
         renderReadyState();
       } else {
-        setDatasetStatus("No hay mapa guardado. Conecta Cloudflare para descargarlo.");
+        setDatasetStatus("No hay mapa guardado. Conéctate a Internet y descarga el mapa publicado en GitHub.");
         setStatusPill("Sin mapa", false);
       }
     } catch (error) {

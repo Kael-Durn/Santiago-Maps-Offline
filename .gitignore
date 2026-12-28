@@ -1,4 +1,4 @@
 *.apk
 *.aab
-*.zip
+*.osm.pbf
 .DS_Store

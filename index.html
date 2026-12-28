@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#101b2a">
   <title>Santiago Maps Offline</title>
   <link rel="stylesheet" href="styles.css">
+  <script src="app-config.js"></script>
   <script src="routing-core.js" defer></script>
   <script src="app.js" defer></script>
 </head>
@@ -24,14 +25,9 @@
       <div class="section-head">
         <div>
           <h2>Mapa provincial sin conexión</h2>
-          <p id="dataset-status">Conecta la fuente de datos una vez para descargar calles y lugares.</p>
+          <p id="dataset-status">Descarga una vez el mapa provincial publicado en GitHub.</p>
         </div>
         <span class="download-icon" aria-hidden="true">⇩</span>
-      </div>
-      <label for="worker-url">Dirección de tu Cloudflare Worker</label>
-      <div class="worker-row">
-        <input id="worker-url" type="url" inputmode="url" placeholder="https://santiago-maps-api.erikmustelier1.workers.dev">
-        <button id="save-worker-url" class="secondary-button">Guardar</button>
       </div>
       <div class="setup-buttons">
         <button id="download-map" class="primary-button">Descargar / actualizar mapa</button>
@@ -53,7 +49,7 @@
         <div id="map-empty" class="map-empty">
           <div class="empty-cross">⌖</div>
           <strong>Mapa no descargado</strong>
-          <span>Conecta Cloudflare y descarga los datos de OpenStreetMap.</span>
+          <span>Conéctate a Internet y descarga el mapa provincial desde GitHub.</span>
         </div>
         <div class="zoom-controls">
           <button id="zoom-in" aria-label="Acercar" disabled>＋</button>

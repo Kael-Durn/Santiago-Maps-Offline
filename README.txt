@@ -1,67 +1,61 @@
-SANTIAGO MAPS OFFLINE — INTEGRACIÓN CON CLOUDFLARE
-=================================================
+SANTIAGO MAPS OFFLINE — EDICIÓN SIN CLOUDFLARE
+============================================
 
-QUÉ HAY EN ESTA ENTREGA
-- Mapa de calles de toda la provincia de Santiago de Cuba, generado desde datos OpenStreetMap.
-- Descarga inicial/actualización de carreteras y puntos de interés.
-- Almacenamiento local mediante IndexedDB; tras descargar, el mapa funciona sin Internet.
-- Motor de rutas A* sobre las calles descargadas.
-- Respeta los tags OSM oneway=yes/1/true, oneway=-1/reverse y las rotondas.
-- Perfil vial único, sin separar bicicleta y vehículo.
-- Contador GPS, velocidad, tiempo, historial.
-- Lugares privados añadidos por el usuario, conservados aunque se actualice la cartografía.
-- Worker de Cloudflare como intermediario y caché de la consulta Overpass.
+ESTADO DE ESTA ENTREGA
+- La aplicación ya no pide dirección de Cloudflare ni llama a /api/data.
+- La descarga consulta un manifest.json publicado en GitHub.
+- El archivo cartográfico se verifica mediante SHA-256 antes de descomprimirlo.
+- El paquete descargado se valida y se guarda en IndexedDB; si la descarga, validación, preparación de rutas o escritura falla, el mapa anterior se conserva.
+- El GPS, historial local, lugares privados y motor A* se mantienen.
+- Esta entrega NO incluye todavía el mapa provincial real. El agente debe generarlo con el pipeline de scripts y publicarlo antes de que la descarga de mapa funcione.
 
-ARQUITECTURA
-Aplicación web estática, adecuada para empaquetar con FreeWebToApk. La interfaz y el almacenamiento son locales; el cálculo de rutas está aislado en routing-worker.js; routing-core.js contiene la lógica de grafo; cloudflare/worker.js entrega los datos de OSM y los cachea en la red de Cloudflare. No hay cuentas, sincronización ni base de datos remota de tus lugares privados.
+CONFIGURACIÓN DE GITHUB
+1. Crear un repositorio público Santiago-Maps-Offline.
+2. Publicar manifest.json en la rama main, ruta data/manifest.json.
+3. Configurar app-config.js con la URL raw.githubusercontent.com del manifest.
+4. Generar el archivo santiago-cuba.json.gz a partir de un PBF recortado exactamente a los límites provinciales de Santiago de Cuba.
+5. Publicar el .json.gz como asset de GitHub Release.
+6. Copiar la URL HTTPS del asset al manifest y su SHA-256 calculado sobre el archivo comprimido.
+7. Probar CORS desde el WebView real. Si el asset de Releases no permite fetch CORS, alojar el mismo archivo estático en GitHub Pages (si cabe en el límite de tamaño) o implementar una solución de distribución compatible dentro de GitHub. No usar Cloudflare ni otro servidor propio.
 
-POR QUÉ CLOUDFLARE WORKER Y NO EL PBF DE CUBA
-El archivo nacional de Cuba ronda 60 MB y debe procesarse en memoria. Esta versión consulta directamente el área administrativa de Santiago de Cuba en Overpass y evita descargar el resto de la isla. Cloudflare actúa como proxy con caché; los datos descargados se guardan en el teléfono. No hace falta R2 para esta vía.
+FORMATO DEL MANIFEST
+{
+  "schemaVersion": 1,
+  "dataset": {
+    "version": "identificador-version",
+    "format": "santiago-osm-json-v1",
+    "compression": "gzip",
+    "url": "URL_HTTPS_DEL_ARCHIVO",
+    "sha256": "SHA256_HEX_DEL_ARCHIVO_GZ"
+  },
+  "osmTimestamp": "fecha-de-extracto-o-null",
+  "attribution": "© OpenStreetMap contributors, ODbL"
+}
 
-CONFIGURAR CLOUDFLARE (UNA SOLA VEZ)
-1. Entra en https://dash.cloudflare.com/ y abre Workers & Pages.
-2. Pulsa Create, elige Worker y crea uno nuevo.
-3. En el editor del Worker, reemplaza el ejemplo por el contenido completo de cloudflare/worker.js.
-4. Pulsa Deploy.
-5. Copia la dirección pública que termina en workers.dev.
+PIPELINE CARTOGRÁFICO
+- Descargar el PBF de Cuba desde Geofabrik.
+- Obtener una geometría de límite provincial de Santiago de Cuba procedente de OSM y verificar nombre, relación y nivel administrativo. No usar un bbox de la ciudad ni asumir que un área de Overpass es el límite correcto sin validarlo.
+- Recortar el PBF con osmium-tool usando el polígono provincial y una estrategia que conserve ways completos y sus nodos.
+- Instalar pyosmium: pip install osmium.
+- Ejecutar: python scripts/build_dataset.py santiago-cuba.osm.pbf data/santiago-cuba.json.gz --osm-timestamp "FECHA_DEL_EXTRACTO"
+- El script imprime cantidad de vías/lugares, bytes y SHA-256. Si no hay vías válidas, falla en vez de producir un archivo vacío.
+- Crear manifest.json con la versión, URL final del asset y hash impreso.
 
-CONECTAR LA APK
-1. Abre Santiago Maps en la APK.
-2. Pega la dirección workers.dev en “Dirección de tu Cloudflare Worker”.
-3. Pulsa Guardar.
-4. Pulsa “Descargar / actualizar mapa”.
-5. Espera a que aparezca “Offline listo”. La primera descarga requiere Internet.
-6. Desactiva los datos móviles/Wi-Fi y vuelve a abrir la app para comprobar el mapa offline.
+IMPORTANTE SOBRE EL MOTOR DE RUTAS
+El motor A* actual conecta segmentos cuando comparten IDs de nodo OSM. Respeta oneway=yes/1/true, oneway=-1/reverse y rotondas. No implementa restricciones complejas de giro, accesos condicionales, carriles ni todos los perfiles de vehículos. Las rutas dependen de la cobertura OSM.
 
-No compartas tokens de Cloudflare. Este Worker es de solo lectura, no necesita claves secretas y no permite subir ni borrar archivos. La dirección pública del Worker no es una contraseña.
+PRUEBAS
+- node --test tests/routing.test.cjs
+- node --check app.js
+- Verificar manifest y archivo con hash independiente (sha256sum).
+- Probar fetch CORS del manifest y del asset en un WebView Android real.
+- Descargar el mapa, cerrar la APK, activar modo avión y reabrirla.
+- Calcular rutas reales en varios municipios de la provincia; comprobar vías de sentido único existentes.
+- Añadir un lugar privado, actualizar el mapa y comprobar que sigue presente.
+- Probar que una URL/hash/archivo corrupto no sustituye el mapa instalado.
 
-CONVERTIR A APK
-1. Este ZIP ya es un proyecto estático y conserva index.html en la raíz. No hace falta compilar ni instalar paquetes.
-2. Importa el ZIP en FreeWebToApk.
-3. Habilita el permiso de ubicación/localización en las opciones del constructor si está disponible.
-4. Instala la APK y concede a Android permiso de ubicación precisa.
+PRIVACIDAD Y DATOS
+Los lugares privados y el historial permanecen en almacenamiento local. No se suben a GitHub. Los datos OSM deben llevar atribución y respetar ODbL: https://www.openstreetmap.org/copyright.
 
-DATOS Y LICENCIA
-Los datos proceden de OpenStreetMap contributors y se distribuyen bajo ODbL. La aplicación muestra atribución. Los datos de OSM pueden estar incompletos o desactualizados; la app no completa carreteras ni sentidos únicos que no estén registrados. Consulta https://www.openstreetmap.org/copyright.
-
-LIMITACIONES IMPORTANTES
-- El motor de rutas respeta los sentidos únicos etiquetados, pero no aplica restricciones complejas de giro (por ejemplo, relaciones turn:restriction), reglas condicionales, restricciones por carril ni todos los tags de acceso. No debe tratarse como navegación profesional certificada.
-- Si una vía no está mapeada, una ruta puede ser más larga, incompleta o no encontrarse.
-- La selección de origen/destino se ajusta al nodo de carretera más cercano (hasta 350 m); la distancia de ajuste se muestra como dato. Si no hay una calle suficientemente cerca, no se inventa una ruta.
-- El contador GPS calcula el recorrido registrado por satélite; la precisión depende del teléfono y la señal. Se ignoran movimientos menores de 3 m y se descartan saltos GPS improbables.
-- El registro GPS con pantalla apagada depende de que FreeWebToApk implemente geolocalización en segundo plano. Esta versión no lo garantiza.
-- Si el teléfono borra los datos de la APK o se desinstala, el mapa y el historial local pueden perderse.
-- El Worker consulta servidores públicos de Overpass. La primera descarga puede fallar si estos servidores están saturados o limitan peticiones. La app conserva el mapa anterior cuando una actualización falla.
-
-PRUEBA RECOMENDADA
-- Despliega el Worker y conecta la dirección en la app.
-- Descarga el mapa con Wi-Fi.
-- Comprueba que se activa “Offline listo”.
-- Cierra la APK, desactiva Internet y vuelve a abrirla.
-- Elige dos puntos de calles cercanas y calcula una ruta; verifica que siga calles y no una línea recta.
-- Prueba un tramo marcado como sentido único si existe en OSM.
-- Añade un lugar privado, actualiza el mapa y confirma que el lugar sigue ahí.
-- Prueba el GPS al aire libre y concede ubicación precisa.
-
-SOPORTE / ERRORES
-Si no descarga, revisa https://TU-WORKER.workers.dev/api/health en el navegador. Debe responder un JSON con "ok": true. Si el endpoint responde pero /api/data falla, puede estar saturado Overpass; reintenta más tarde. No borres los datos de la app para resolver un error de descarga, porque podrías perder el mapa guardado.
+NOTA SOBRE GPS
+El contador mide posiciones GPS recibidas por el WebView. El seguimiento con pantalla apagada no está garantizado por esta aplicación web y depende de capacidades nativas de la APK.

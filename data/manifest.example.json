@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "dataset": {
+    "version": "VERSION_REAL",
+    "format": "santiago-osm-json-v1",
+    "compression": "gzip",
+    "url": "https://raw.githubusercontent.com/OWNER/Santiago-Maps-Offline/main/data/santiago-cuba.json.gz",
+    "sha256": "SHA256_REAL_DEL_ARCHIVO_GZ"
+  },
+  "osmTimestamp": null,
+  "attribution": "© OpenStreetMap contributors, ODbL"
+}
