@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101b2a">
+  <title>Santiago Maps Offline</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="routing-core.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-mark" aria-hidden="true">⌖</div>
+    <div class="brand-copy">
+      <h1>Santiago Maps</h1>
+      <p>Provincia de Santiago de Cuba</p>
+    </div>
+    <span id="map-status" class="status-pill">Sin mapa</span>
+  </header>
+
+  <main>
+    <section class="card setup-card">
+      <div class="section-head">
+        <div>
+          <h2>Mapa provincial sin conexión</h2>
+          <p id="dataset-status">Conecta la fuente de datos una vez para descargar calles y lugares.</p>
+        </div>
+        <span class="download-icon" aria-hidden="true">⇩</span>
+      </div>
+      <label for="worker-url">Dirección de tu Cloudflare Worker</label>
+      <div class="worker-row">
+        <input id="worker-url" type="url" inputmode="url" placeholder="https://santiago-maps-api.erikmustelier1.workers.dev">
+        <button id="save-worker-url" class="secondary-button">Guardar</button>
+      </div>
+      <div class="setup-buttons">
+        <button id="download-map" class="primary-button">Descargar / actualizar mapa</button>
+      </div>
+      <div id="progress-area" class="progress-area" hidden>
+        <div class="progress-line"><span id="progress-text">Conectando…</span><span id="progress-percent"></span></div>
+        <progress id="progress-bar" max="100" value="0"></progress>
+      </div>
+      <p class="small-note">Internet solo para la primera descarga y las actualizaciones. Después, calles, rutas y lugares base se conservan en este teléfono. Los lugares que añadas tú no se borran al actualizar el mapa.</p>
+    </section>
+
+    <section class="map-card">
+      <div class="section-head map-heading">
+        <div><h2>Mapa de Santiago de Cuba</h2><p id="map-help">El mapa aparecerá cuando se descarguen los datos.</p></div>
+        <button id="center-map" class="icon-button" title="Centrar mapa" disabled>◎</button>
+      </div>
+      <div class="map-frame">
+        <canvas id="map-canvas" aria-label="Mapa de calles de la provincia de Santiago de Cuba"></canvas>
+        <div id="map-empty" class="map-empty">
+          <div class="empty-cross">⌖</div>
+          <strong>Mapa no descargado</strong>
+          <span>Conecta Cloudflare y descarga los datos de OpenStreetMap.</span>
+        </div>
+        <div class="zoom-controls">
+          <button id="zoom-in" aria-label="Acercar" disabled>＋</button>
+          <button id="zoom-out" aria-label="Alejar" disabled>−</button>
+        </div>
+      </div>
+      <div class="map-legend">
+        <span><i class="legend-road"></i> Calles y carreteras</span>
+        <span><i class="legend-route"></i> Ruta</span>
+        <span><i class="legend-place"></i> Mis lugares</span>
+      </div>
+      <div id="selection-hint" class="selection-hint" hidden></div>
+    </section>
+
+    <section class="card route-card">
+      <div class="section-head">
+        <div><h2>Calcular una ruta</h2><p>Distancia por la red vial, no en línea recta.</p></div>
+        <span class="route-icon" aria-hidden="true">↗</span>
+      </div>
+      <div class="route-inputs">
+        <div class="route-field">
+          <label>Origen</label>
+          <div class="field-row"><input id="origin-label" value="Sin seleccionar" readonly><button id="pick-origin" class="field-action" disabled>Elegir</button></div>
+        </div>
+        <div class="route-field">
+          <label for="destination-search">Destino</label>
+          <input id="destination-search" list="poi-options" placeholder="Buscar lugar de OpenStreetMap…" autocomplete="off" disabled>
+          <datalist id="poi-options"></datalist>
+          <div class="field-row"><input id="destination-label" value="Sin seleccionar" readonly><button id="pick-destination" class="field-action" disabled>Elegir</button></div>
+        </div>
+      </div>
+      <div class="route-buttons">
+        <button id="use-location" class="secondary-button" disabled>◎ Mi ubicación como origen</button>
+        <button id="calculate-route" class="primary-button" disabled>Calcular ruta</button>
+      </div>
+      <div id="route-result" class="route-result" hidden>
+        <div><span>Distancia estimada por calles</span><strong id="route-distance">—</strong></div>
+        <p id="route-detail"></p>
+        <button id="clear-route" class="text-button">Quitar ruta</button>
+      </div>
+      <p id="route-warning" class="small-note">Se respetan los sentidos únicos que estén registrados en OpenStreetMap. Las restricciones de giro complejas y los datos ausentes no están garantizados.</p>
+    </section>
+
+    <section class="card tracker-card">
+      <div class="section-head">
+        <div><h2>Contador GPS</h2><p>Distancia que recorres realmente.</p></div>
+        <span class="tracker-icon" aria-hidden="true">◉</span>
+      </div>
+      <div class="big-distance"><strong id="distance">0,00</strong><span>km</span></div>
+      <p id="gps-status" class="gps-status"><i></i> Listo para comenzar</p>
+      <div class="stats-grid">
+        <div><span>Tiempo</span><strong id="elapsed">00:00:00</strong></div>
+        <div><span>Velocidad actual</span><strong id="current-speed">0,0 <small>km/h</small></strong></div>
+        <div><span>Velocidad media</span><strong id="average-speed">0,0 <small>km/h</small></strong></div>
+        <div><span>Precisión GPS</span><strong id="accuracy">—</strong></div>
+      </div>
+      <div class="tracker-buttons">
+        <button id="start-track" class="primary-button">▶ Iniciar</button>
+        <button id="pause-track" class="secondary-button" disabled>Ⅱ Pausar</button>
+        <button id="finish-track" class="danger-button" disabled>■ Finalizar</button>
+      </div>
+    </section>
+
+    <section class="card places-card">
+      <div class="section-head">
+        <div><h2>Mis lugares</h2><p>Privados y guardados solo en este dispositivo.</p></div>
+        <button id="add-place" class="small-primary" disabled>＋ Añadir</button>
+      </div>
+      <div id="places-empty" class="empty-state">Pulsa «Añadir» y marca un punto en el mapa.</div>
+      <div id="places-list" class="places-list"></div>
+    </section>
+
+    <section class="card history-card">
+      <div class="section-head"><div><h2>Recorridos GPS</h2><p>Historial local.</p></div><button id="clear-history" class="text-button">Borrar</button></div>
+      <div id="history-empty" class="empty-state">Todavía no hay recorridos guardados.</div>
+      <div id="history-list" class="history-list"></div>
+    </section>
+
+    <footer>
+      <p>© OpenStreetMap contributors · Licencia ODbL.</p>
+      <p>La calidad de calles, sentidos únicos y puntos de interés depende de los datos disponibles en OpenStreetMap.</p>
+      <p>El GPS en segundo plano depende de los permisos y capacidades de la APK que genere FreeWebToApk.</p>
+    </footer>
+  </main>
+
+  <div id="place-modal" class="modal" hidden>
+    <form id="place-form" class="modal-card">
+      <h2>Añadir lugar privado</h2>
+      <label for="place-name">Nombre</label>
+      <input id="place-name" maxlength="80" required placeholder="Nombre del negocio o lugar">
+      <label for="place-category">Categoría</label>
+      <select id="place-category">
+        <option>Negocio</option><option>Servicio</option><option>Comida</option>
+        <option>Transporte</option><option>Otro</option>
+      </select>
+      <p id="place-coordinate" class="small-note"></p>
+      <div class="modal-actions">
+        <button type="button" id="place-cancel" class="secondary-button">Cancelar</button>
+        <button type="submit" class="primary-button">Guardar lugar</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
